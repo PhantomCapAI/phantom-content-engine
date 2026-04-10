@@ -217,21 +217,33 @@ async def _handle_content_callback(body: dict):
     callback = body.get("callback_query", {})
     data = callback.get("data", "")
     callback_id = callback.get("id", "")
-    chat_id = str(callback.get("message", {}).get("chat", {}).get("id", ""))
+    msg = callback.get("message", {}) or {}
+    chat_id = str(msg.get("chat", {}).get("id", ""))
+    message_id = msg.get("message_id")
 
     if chat_id != TELEGRAM_CHAT_ID:
         return {"ok": True}
 
-    # Acknowledge the button press (removes spinner)
-    if OPS_TELEGRAM_BOT_TOKEN and callback_id:
-        try:
-            async with httpx.AsyncClient(timeout=5) as client:
-                await client.post(
-                    f"https://api.telegram.org/bot{OPS_TELEGRAM_BOT_TOKEN}/answerCallbackQuery",
-                    json={"callback_query_id": callback_id},
-                )
-        except Exception:
-            pass
+    # Acknowledge the button press (removes spinner) and strip the inline
+    # keyboard so the same draft can't be tapped twice.
+    if OPS_TELEGRAM_BOT_TOKEN:
+        async with httpx.AsyncClient(timeout=5) as client:
+            if callback_id:
+                try:
+                    await client.post(
+                        f"https://api.telegram.org/bot{OPS_TELEGRAM_BOT_TOKEN}/answerCallbackQuery",
+                        json={"callback_query_id": callback_id},
+                    )
+                except Exception:
+                    pass
+            if message_id:
+                try:
+                    await client.post(
+                        f"https://api.telegram.org/bot{OPS_TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup",
+                        json={"chat_id": int(chat_id), "message_id": message_id},
+                    )
+                except Exception:
+                    pass
 
     p = await get_pool()
 
@@ -252,8 +264,6 @@ async def _handle_content_callback(body: dict):
                     "UPDATE content_reviews SET status = 'approved', updated_at = NOW() WHERE id = $1", draft_id
                 )
                 await notify(f"Content #{draft_id} approved but posting failed: {e}")
-        else:
-            await notify(f"Content #{draft_id} is no longer pending.")
 
     elif data.startswith("cr_reject_"):
         draft_id = int(data.split("_")[-1])
@@ -263,8 +273,6 @@ async def _handle_content_callback(body: dict):
                 "UPDATE content_reviews SET status = 'rejected', updated_at = NOW() WHERE id = $1", draft_id
             )
             await notify(f"Content #{draft_id} rejected and discarded.")
-        else:
-            await notify(f"Content #{draft_id} is no longer pending.")
 
     elif data.startswith("cr_edit_"):
         draft_id = int(data.split("_")[-1])
@@ -276,8 +284,6 @@ async def _handle_content_callback(body: dict):
                 claude_result, draft_id,
             )
             await send_telegram_draft(draft_id, claude_result, row["platform"])
-        else:
-            await notify(f"Content #{draft_id} is no longer pending.")
 
     return {"ok": True}
 
